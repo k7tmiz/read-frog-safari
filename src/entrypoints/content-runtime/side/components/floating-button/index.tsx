@@ -1,30 +1,36 @@
 import type { FloatingButtonSide } from "@/types/config/floating-button"
-import { IconLock, IconLockOpen, IconMessageCircle, IconSettings, IconX } from "@tabler/icons-react"
-import { useAtom, useAtomValue } from "jotai"
+import { IconLock, IconLockOpen, IconSettings, IconX } from "@tabler/icons-react"
+import { useAtom, useAtomValue, useSetAtom } from "jotai"
 import { useEffect, useRef, useState } from "react"
 import { browser } from "#imports"
 import readFrogLogo from "@/assets/icons/read-frog.png?url&no-inline"
+import { addSitePattern, HideMenuItems } from "@/components/hide-menu-items"
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/base-ui/dropdown-menu"
 import { anchoredToastManager } from "@/components/ui/base-ui/toast"
 import { useIsFullscreen } from "@/hooks/use-is-fullscreen"
 import { ANALYTICS_FEATURE, ANALYTICS_SURFACE } from "@/types/analytics"
 import { createFeatureUsageContext } from "@/utils/analytics"
-import { configFieldsAtomMap } from "@/utils/atoms/config"
+import { configAtom, configFieldsAtomMap } from "@/utils/atoms/config"
 import { APP_NAME } from "@/utils/constants/app"
-import { buildFeaturebaseFeedbackMetadata, buildFeaturebasePortalUrl } from "@/utils/featurebase"
+import { isFeatureOn } from "@/utils/features"
 import { i18n } from "@/utils/i18n"
-import { resolveUiLocale } from "@/utils/i18n/locale-map"
 import { sendMessage } from "@/utils/message"
+import { buildSimpleModeRowRoute } from "@/utils/navigation"
+import { hasSidePanel } from "@/utils/side-panel"
 import { cn } from "@/utils/styles/utils"
 import { urlMatchesPattern } from "@/utils/url-pattern"
-import { enablePageTranslationAtom, isDraggingButtonAtom } from "../../atoms"
+import {
+  enablePageTranslationAtom,
+  isDraggingButtonAtom,
+  isFloatingButtonHiddenUntilReloadAtom,
+} from "../../atoms"
 import { shadowWrapper } from "../../main"
 import HiddenButton from "./components/hidden-button"
+import DifficultWordsButton from "./difficult-words-button"
 import TranslateButton from "./translate-button"
 
 const readFrogLogoUrl = new URL(readFrogLogo, browser.runtime.getURL("/")).href
@@ -33,6 +39,7 @@ const DRAG_START_DISTANCE_PX = 6
 const MIN_FLOATING_CONTAINER_TOP_PX = 30
 const FLOATING_CONTAINER_BOTTOM_CLEARANCE_PX = 200
 const FIREFOX_SIDEBAR_USER_ACTION_TOAST_ID = "firefox-sidebar-user-action"
+const PAGE_TRANSLATION_OFF_TOAST_ID = "page-translation-off"
 
 interface DragPoint {
   x: number
@@ -124,14 +131,15 @@ function getNormalizedFloatingContainerTop(mainButtonTop: number, mainOffsetY: n
 }
 
 export default function FloatingButton() {
+  const config = useAtomValue(configAtom)
   const [floatingButton, setFloatingButton] = useAtom(configFieldsAtomMap.floatingButton)
-  const uiLanguage = useAtomValue(configFieldsAtomMap.uiLanguage)
   const translationState = useAtomValue(enablePageTranslationAtom)
   const [isDraggingButton, setIsDraggingButton] = useAtom(isDraggingButtonAtom)
   const [isDropdownOpen, setIsDropdownOpen] = useState(false)
   const [isHitAreaExpanded, setIsHitAreaExpanded] = useState(false)
   const [dragPreviewPosition, setDragPreviewPosition] = useState<DragPoint | null>(null)
   const isFullscreen = useIsFullscreen()
+  const isHiddenUntilReload = useAtomValue(isFloatingButtonHiddenUntilReloadAtom)
   const containerRef = useRef<HTMLDivElement | null>(null)
   const mainButtonRef = useRef<HTMLDivElement | null>(null)
   const pendingDragRef = useRef<PendingDragState | null>(null)
@@ -140,7 +148,6 @@ export default function FloatingButton() {
   const floatingButtonSide = getFloatingButtonSide(floatingButton.side)
   const isFloatingButtonExpanded = isHitAreaExpanded || isDropdownOpen
   const isMainButtonAttached = isFloatingButtonLocked || isFloatingButtonExpanded
-  const locale = resolveUiLocale(uiLanguage)
 
   useEffect(() => {
     if (!isDraggingButton) return undefined
@@ -184,15 +191,38 @@ export default function FloatingButton() {
     setIsDropdownOpen(false)
   }, [isFullscreen, setIsDraggingButton])
 
-  const handleFloatingButtonClick = () => {
-    // Safari ships without the side panel, so a config saved on Chrome still
-    // gets the translate action instead of a click that silently does nothing.
-    const clickAction =
-      import.meta.env.BROWSER === "safari" && floatingButton.clickAction === "panel"
-        ? "translate"
-        : floatingButton.clickAction
+  // A click set to translate the page, while simple mode has page translation off, says so
+  // beside the button and offers the switch, instead of quietly doing something else.
+  const showPageTranslationOffToast = () => {
+    if (!mainButtonRef.current) return
 
-    if (clickAction === "translate") {
+    anchoredToastManager.add({
+      id: PAGE_TRANSLATION_OFF_TOAST_ID,
+      positionerProps: {
+        anchor: mainButtonRef.current,
+        side: floatingButtonSide === "right" ? "left" : "right",
+        sideOffset: 8,
+      },
+      type: "info",
+      title: i18n.t("options.floatingButton.pageTranslationOff"),
+      actionProps: {
+        children: i18n.t("options.shortcuts.turnOn"),
+        onClick: () => {
+          anchoredToastManager.close(PAGE_TRANSLATION_OFF_TOAST_ID)
+          void sendMessage("openOptionsPage", { route: buildSimpleModeRowRoute("pageTranslation") })
+        },
+      },
+    })
+  }
+
+  const handleFloatingButtonClick = () => {
+    // Without a side panel, the button translates whatever its click action says.
+    if (floatingButton.clickAction === "translate" || !hasSidePanel()) {
+      if (!isFeatureOn(config, "pageTranslation")) {
+        showPageTranslationOffToast()
+        return
+      }
+
       const nextEnabled = !translationState.enabled
       void sendMessage("tryToSetEnablePageTranslationOnContentScript", {
         enabled: nextEnabled,
@@ -222,20 +252,6 @@ export default function FloatingButton() {
         })
       }
     })
-  }
-
-  const handleFeedbackClick = () => {
-    const url = buildFeaturebasePortalUrl({
-      destination: "feedback",
-      locale,
-      metadata: buildFeaturebaseFeedbackMetadata({
-        browserName: import.meta.env.BROWSER,
-        extensionVersion: browser.runtime.getManifest().version,
-        pageUrl: window.location.href,
-      }),
-    })
-
-    void sendMessage("openPage", { url, active: true })
   }
 
   const startActiveDrag = () => {
@@ -367,7 +383,9 @@ export default function FloatingButton() {
 
   if (
     isFullscreen ||
-    !floatingButton.enabled ||
+    isHiddenUntilReload ||
+    !isFeatureOn(config, "floatingButton") ||
+    !floatingButton.visible ||
     floatingButton.disabledFloatingButtonPatterns.some((pattern) =>
       urlMatchesPattern(window.location.href, pattern),
     )
@@ -409,6 +427,10 @@ export default function FloatingButton() {
       onMouseLeave={handleMouseLeave}
     >
       {!isDraggingButton && (
+        <DifficultWordsButton side={floatingButtonSide} expanded={isFloatingButtonExpanded} />
+      )}
+      {/* Translating the page goes with page translation when simple mode turns it off. */}
+      {!isDraggingButton && isFeatureOn(config, "pageTranslation") && (
         <TranslateButton side={floatingButtonSide} expanded={isFloatingButtonExpanded} />
       )}
       <div className="relative">
@@ -472,15 +494,6 @@ export default function FloatingButton() {
           }}
         />
       )}
-      {!isDraggingButton && (
-        <HiddenButton
-          side={floatingButtonSide}
-          expanded={isFloatingButtonExpanded}
-          icon={<IconMessageCircle className="h-5 w-5" />}
-          label={i18n.t("options.floatingButton.tooltips.feedback")}
-          onClick={handleFeedbackClick}
-        />
-      )}
     </div>
   )
 }
@@ -497,6 +510,7 @@ function FloatingButtonCloseMenu({
   onDropdownOpenChange,
 }: FloatingButtonCloseMenuProps) {
   const [floatingButton, setFloatingButton] = useAtom(configFieldsAtomMap.floatingButton)
+  const setHiddenUntilReload = useSetAtom(isFloatingButtonHiddenUntilReloadAtom)
   const [open, setOpen] = useState(false)
   const controlOffsetClassName =
     !floatingButton.locked && !expanded
@@ -508,18 +522,18 @@ function FloatingButtonCloseMenu({
     onDropdownOpenChange(nextOpen)
   }
 
-  const handleDisableForSite = () => {
-    const currentDomain = window.location.hostname
-    const currentPatterns = floatingButton.disabledFloatingButtonPatterns || []
-
+  const handleHideOnSite = (hostname: string) => {
     void setFloatingButton({
       ...floatingButton,
-      disabledFloatingButtonPatterns: [...currentPatterns, currentDomain],
+      disabledFloatingButtonPatterns: addSitePattern(
+        floatingButton.disabledFloatingButtonPatterns ?? [],
+        hostname,
+      ),
     })
   }
 
-  const handleDisableGlobally = () => {
-    void setFloatingButton({ ...floatingButton, enabled: false })
+  const handleHideOnAllSites = () => {
+    void setFloatingButton({ ...floatingButton, visible: false })
   }
 
   return (
@@ -545,14 +559,16 @@ function FloatingButtonCloseMenu({
         container={shadowWrapper}
         align="start"
         side={side === "right" ? "left" : "right"}
-        className="z-2147483647 w-fit! whitespace-nowrap"
+        className="z-2147483647 w-fit! max-w-72 min-w-48 whitespace-nowrap"
       >
-        <DropdownMenuItem onMouseDown={(e) => e.stopPropagation()} onClick={handleDisableForSite}>
-          {i18n.t("options.floatingButton.closeMenu.disableForSite")}
-        </DropdownMenuItem>
-        <DropdownMenuItem onMouseDown={(e) => e.stopPropagation()} onClick={handleDisableGlobally}>
-          {i18n.t("options.floatingButton.closeMenu.disableGlobally")}
-        </DropdownMenuItem>
+        <HideMenuItems
+          title={i18n.t("options.floatingButton.closeMenu.title")}
+          settingsLocation={`${i18n.t("popup.options")} → ${i18n.t("options.floatingButton.title")}`}
+          onHideUntilReload={() => setHiddenUntilReload(true)}
+          onHideOnSite={handleHideOnSite}
+          onHideOnAllSites={handleHideOnAllSites}
+          onItemMouseDown={(e) => e.stopPropagation()}
+        />
       </DropdownMenuContent>
     </DropdownMenu>
   )

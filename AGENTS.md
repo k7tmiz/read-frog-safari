@@ -32,9 +32,11 @@ git merge upstream/main
 
 Conflicts concentrate in the files the port touches:
 
-- `src/hooks/use-text-to-speech.tsx` — keep upstream's `runPlayback` / `isSuperseded` / `quiet`
-  structure and re-route playback through Safari's `WebAudioPlaybackController`.
-- `src/utils/orpc/background-client.ts` — keep both upstream's header builder and `safariApiFetch`.
+- `src/hooks/use-text-to-speech.tsx` — keep upstream's `documentPlayback` / `runPlayback` /
+  `isSuperseded` / `quiet` structure; upstream already routes Safari through
+  `WebAudioPlaybackController`.
+- `src/utils/orpc/background-client.ts` — keep both upstream's header builder and
+  `fetchWithSessionToken` for Safari's session.
 - `wxt.config.ts` — keep both the Safari manifest hook and upstream's build hooks.
 - `README.md` — this fork owns it; keep the Safari version.
 
@@ -88,9 +90,11 @@ A personal-team Apple Development certificate is enough, but the machine also ne
 - No `sidePanel`, `offscreen`, `identity` or `tabCapture`. The manifest hook drops `side_panel`
   and the side panel entry falls back to page translation; speech plays through Web Audio in the
   content script because Safari has no offscreen document.
-- Account requests do not rely on extension host permissions; they run through the containing
-  app's native handler or an official-website tab, so `hasAccountHostPermission()` reports granted
-  on Safari.
+- Account requests read the API's session cookie in the background and send it as
+  `Authorization: Bearer` (`src/utils/auth/safari-session.ts`), because Safari's extension
+  background sends and keeps no cookies. Reading it needs host permission for the API origin, so
+  `hasAccountHostPermission()` matters on Safari; replies' cookie changes (sign-out, a later
+  expiry) are applied by that module rather than by the browser.
 - Xcode 27's `safari-web-extension-converter` rewrites the containing app identifier while keeping
   the extension identifier, and no longer emits `.entitlements` files. `scripts/fix-safari-project.py`
   and `scripts/package-safari.sh` compensate; do not "simplify" either back to fixed counts or to
@@ -103,6 +107,13 @@ A personal-team Apple Development certificate is enough, but the machine also ne
 - `src/utils/host/translate/api/__tests__/free-api.test.ts` depends on live external translation services.
 - When running tests locally as an AI agent, set `SKIP_FREE_API=true`.
 - If `SKIP_FREE_API=true` is set, treat `free-api.test.ts` as intentionally skipped during local validation.
+
+## Site Rules Notes
+
+- `src/utils/site-rules/built-in/rules.json` is also published to installed extensions on every merge to `main` that changes it (`.github/workflows/publish-site-rules.yml`), and they pick it up within about six hours. Code still only ships with a release.
+- If a rule depends on code in the same PR, set `"minExtensionVersion"` on it to the version that code will ship in: the current `package.json` version with the patch number bumped. Older versions keep their bundled copy of the rule, or skip a new one. A rule using a field that older versions don't know is skipped by them automatically.
+- Deleting a rule removes it from every installed version within about six hours. If new code makes a rule unnecessary, keep the rule until that code is released and delete it in a follow-up PR.
+- Rule CSS can't load anything (`url(`, `image-set(`, `image(`, `src(`, `@import`), and no CSS string may end in a hex escape such as `\75`, with or without a carriage return after it, or installed extensions refuse the rule.
 
 ## PR Notes
 

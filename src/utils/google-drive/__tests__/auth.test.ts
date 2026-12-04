@@ -47,6 +47,9 @@ describe("Google Drive authentication", () => {
 
   it("loads without identity and uses the existing Google client and callback on Safari", async () => {
     const auth = await import("../auth")
+    // Safari has no identity API at all, and the settings page's opening screen
+    // imports this module.
+    expect(auth.isGoogleDriveSyncSupported()).toBe(false)
     expect(state.safariFlow).not.toHaveBeenCalled()
     await expect(auth.authenticateGoogleDriveAndSaveTokenToStorage()).resolves.toBe("test-access")
     const url = new URL(state.safariFlow.mock.calls[0]![0])
@@ -68,6 +71,7 @@ describe("Google Drive authentication", () => {
       launchWebAuthFlow: vi.fn<(...args: any[]) => any>(async ({ url }) => callback(url)),
     }
     const auth = await import("../auth")
+    expect(auth.isGoogleDriveSyncSupported()).toBe(true)
     expect(getRedirectURL).not.toHaveBeenCalled()
     await expect(auth.authenticateGoogleDriveAndSaveTokenToStorage()).resolves.toBe("test-access")
     expect(state.safariFlow).not.toHaveBeenCalled()

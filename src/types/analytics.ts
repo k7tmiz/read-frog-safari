@@ -1,4 +1,4 @@
-import type { LangCodeISO6393, NoteSaveSurface } from "@read-frog/definitions"
+import type { LanguageTag, NoteSaveSurface } from "@read-frog/definitions"
 import type { AllProviderTypes } from "@/types/config/provider"
 import type { TranslationMode } from "@/types/config/translate"
 
@@ -14,6 +14,7 @@ export const ANALYTICS_FEATURE = {
   NOTE_SAVE: "note_save",
   GLOSSARY: "glossary",
   WORD_ANNOTATION: "word_annotation",
+  DIFFICULT_WORDS: "difficult_words",
 } as const
 
 export type AnalyticsFeature = (typeof ANALYTICS_FEATURE)[keyof typeof ANALYTICS_FEATURE]
@@ -36,6 +37,8 @@ export const ANALYTICS_SURFACE = {
   TTS_SETTINGS: "tts_settings",
   /** The selection toolbar's annotation mode: every selection annotates. */
   ANNOTATION_MODE: "annotation_mode",
+  /** A click on a word marked as difficult. */
+  DIFFICULT_WORDS: "difficult_words",
 } as const
 
 export type AnalyticsSurface = (typeof ANALYTICS_SURFACE)[keyof typeof ANALYTICS_SURFACE]
@@ -84,6 +87,8 @@ export type AnalyticsBackendKind = "llm" | "non_llm" | "unknown"
 export interface FeatureProviderAnalytics {
   provider: AnalyticsProvider
   backend_kind: AnalyticsBackendKind
+  /** The Built-in AI model that ran, by its catalog id. Only on Built-in AI. */
+  built_in_ai_model?: string
 }
 
 export interface SurfaceByFeature {
@@ -95,7 +100,12 @@ export interface SurfaceByFeature {
     | "shortcut"
     | "touch_gesture"
   selection_translation: "selection_toolbar" | "context_menu" | "shortcut"
-  custom_ai_action: "selection_toolbar" | "context_menu" | "shortcut" | "video_subtitles"
+  custom_ai_action:
+    | "selection_toolbar"
+    | "context_menu"
+    | "shortcut"
+    | "video_subtitles"
+    | "difficult_words"
   input_translation: "input_translation"
   translation_hub: "translation_hub"
   video_subtitles: "video_subtitles" | "video_subtitles_auto" | "shortcut"
@@ -110,6 +120,7 @@ export interface SurfaceByFeature {
   note_save: "selection_toolbar" | "video_subtitles"
   glossary: "page_translation" | "video_subtitles" | "selection_toolbar" | "input_translation"
   word_annotation: "selection_toolbar" | "shortcut" | "annotation_mode"
+  difficult_words: "popup" | "floating_button" | "shortcut"
 }
 
 export type FeatureUsageContext<F extends AnalyticsFeature = AnalyticsFeature> = {
@@ -121,14 +132,14 @@ export type FeatureUsageContext<F extends AnalyticsFeature = AnalyticsFeature> =
 export interface ObservedByFeature {
   page_translation: {
     translation_mode: TranslationMode
-    target_language: LangCodeISO6393
-    source_language?: LangCodeISO6393
+    target_language: LanguageTag
+    source_language?: LanguageTag
   }
-  selection_translation: { char_count: number; target_language: LangCodeISO6393 }
+  selection_translation: { char_count: number; target_language: LanguageTag }
   custom_ai_action: { action_id: string; action_name?: string }
-  input_translation: { char_count: number; target_language: LangCodeISO6393 }
-  translation_hub: { char_count: number; target_language: LangCodeISO6393 }
-  video_subtitles: { target_language: LangCodeISO6393 }
+  input_translation: { char_count: number; target_language: LanguageTag }
+  translation_hub: { char_count: number; target_language: LanguageTag }
+  video_subtitles: { target_language: LanguageTag }
   text_to_speech: unknown
   note_suggestion:
     | { action_id: "suggestion_shown" }
@@ -142,8 +153,9 @@ export interface ObservedByFeature {
         path: NoteSavePath
         is_guide: boolean
       }
-  glossary: { target_language: LangCodeISO6393 }
-  word_annotation: { char_count: number; target_language: LangCodeISO6393 }
+  glossary: { target_language: LanguageTag }
+  word_annotation: { char_count: number; target_language: LanguageTag }
+  difficult_words: { target_language: LanguageTag }
 }
 
 export interface FeatureUsedEventBase extends FeatureProviderAnalytics {
@@ -161,3 +173,48 @@ export type FeatureUsedEventPropertiesFor<F extends AnalyticsFeature> = FeatureU
 export type FeatureUsedEventProperties = {
   [F in AnalyticsFeature]: FeatureUsedEventPropertiesFor<F>
 }[AnalyticsFeature]
+
+/**
+ * The prompt someone gets when Built-in AI refuses a feature they ran: `log_in` for a
+ * guest, `upgrade` for a spent pool. Ultra has no plan above it and gets no prompt.
+ */
+export const BUILT_IN_AI_PROMPT_KINDS = ["upgrade", "log_in"] as const
+
+export type BuiltInAiPromptKind = (typeof BUILT_IN_AI_PROMPT_KINDS)[number]
+
+/** A dialog where there is room for one, else a toast carrying the same button. */
+export const BUILT_IN_AI_PROMPT_PRESENTATIONS = ["dialog", "toast"] as const
+
+export type BuiltInAiPromptPresentation = (typeof BUILT_IN_AI_PROMPT_PRESENTATIONS)[number]
+
+/** Whether someone ran the feature, or it ran on its own (automatic page translation). */
+export const BUILT_IN_AI_PROMPT_TRIGGERS = ["user", "auto"] as const
+
+export type BuiltInAiPromptTrigger = (typeof BUILT_IN_AI_PROMPT_TRIGGERS)[number]
+
+/** What someone did with the prompt. `dismissed` is the dialog's only: a toast just times out. */
+export const BUILT_IN_AI_PROMPT_ACTIONS = [
+  "upgrade",
+  "log_in",
+  "machine_translation",
+  "dismissed",
+] as const
+
+export type BuiltInAiPromptAction = (typeof BUILT_IN_AI_PROMPT_ACTIONS)[number]
+
+export interface BuiltInAiPromptShownEventProperties {
+  feature: AnalyticsFeature
+  kind: BuiltInAiPromptKind
+  presentation: BuiltInAiPromptPresentation
+  trigger: BuiltInAiPromptTrigger
+}
+
+/** The prompt's own `presentation` and `trigger` come along, so actions split the same way. */
+export interface BuiltInAiPromptActionEventProperties extends BuiltInAiPromptShownEventProperties {
+  action: BuiltInAiPromptAction
+}
+
+/** A Built-in AI prompt event on its way to the background, which owns the capture. */
+export type BuiltInAiPromptEvent =
+  | { event: "built_in_ai_prompt_shown"; properties: BuiltInAiPromptShownEventProperties }
+  | { event: "built_in_ai_prompt_action"; properties: BuiltInAiPromptActionEventProperties }

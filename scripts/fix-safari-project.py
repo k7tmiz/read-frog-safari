@@ -1,9 +1,8 @@
-"""Configure converter-generated Safari identifiers and native account transport."""
+"""Configure converter-generated Safari identifiers and build settings."""
 import pathlib
 import json
 import re
 import sys
-import shutil
 
 project, bundle_id = pathlib.Path(sys.argv[1]), sys.argv[2]
 if not re.fullmatch(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", bundle_id):
@@ -73,13 +72,3 @@ text = text.replace(
     "ENABLE_APP_SANDBOX = YES;\n\t\t\t\tENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;",
 )
 pbxproj.write_text(text)
-
-# Replace the converter echo handler (which logs payloads) with the narrowly
-# scoped account transport. Credentials must never enter unified logging.
-handlers = list(project.glob("* Extension/SafariWebExtensionHandler.swift"))
-if len(handlers) != 1:
-    raise SystemExit(f"Expected one SafariWebExtensionHandler.swift, found {len(handlers)}")
-shutil.copyfile(
-    pathlib.Path(__file__).resolve().parent.parent / "native/safari/SafariWebExtensionHandler.swift",
-    handlers[0],
-)

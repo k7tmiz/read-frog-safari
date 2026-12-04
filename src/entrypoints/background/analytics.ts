@@ -1,17 +1,28 @@
-import type { LangCodeISO6393, NoteSaveSurface } from "@read-frog/definitions"
+import type { LanguageTag, NoteSaveSurface } from "@read-frog/definitions"
 import type { CaptureResult } from "posthog-js/dist/module.no-external"
 import type {
   AnalyticsFailureReason,
   AnalyticsFeature,
+  BuiltInAiPromptEvent,
+  FeatureProviderAnalytics,
   FeatureUsedEventProperties,
   SurfaceByFeature,
 } from "@/types/analytics"
-import { langCodeISO6393Schema, NOTE_SAVE_SURFACES } from "@read-frog/definitions"
+import { languageTagSchema, NOTE_SAVE_SURFACES } from "@read-frog/definitions"
 import { posthog } from "posthog-js/dist/module.no-external"
 import { match } from "ts-pattern"
 import { storage } from "#imports"
 import { env } from "@/env"
-import { ANALYTICS_FAILURE_REASONS, ANALYTICS_FEATURE, NOTE_SAVE_PATHS } from "@/types/analytics"
+import {
+  ANALYTICS_FAILURE_REASONS,
+  ANALYTICS_FEATURE,
+  ANALYTICS_FEATURES,
+  BUILT_IN_AI_PROMPT_ACTIONS,
+  BUILT_IN_AI_PROMPT_KINDS,
+  BUILT_IN_AI_PROMPT_PRESENTATIONS,
+  BUILT_IN_AI_PROMPT_TRIGGERS,
+  NOTE_SAVE_PATHS,
+} from "@/types/analytics"
 import { translationModeSchema } from "@/types/config/translate"
 import { normalizeFeatureProviderAnalytics } from "@/utils/analytics-provider"
 import {
@@ -22,7 +33,7 @@ import {
 } from "@/utils/constants/analytics"
 import { EXTENSION_VERSION } from "@/utils/constants/app"
 import { getRandomUUID } from "@/utils/crypto-polyfill"
-import { logger } from "@/utils/logger"
+import { createLogger, type Logger } from "@/utils/logging/logger"
 import { getAnalyticsSiteDomain } from "@/utils/url"
 import {
   createStorageFeatureUsageCache,
@@ -30,6 +41,9 @@ import {
   type FeatureUsageCache,
   type FeatureUsageCacheKey,
 } from "./analytics-feature-cache"
+
+const log = createLogger("background/analytics")
+
 type BackgroundFeatureUsedEventProperties = FeatureUsedEventProperties & { site_domain?: string }
 
 type FeatureSurfaceLists = { [F in AnalyticsFeature]: readonly SurfaceByFeature[F][] }
@@ -66,7 +80,13 @@ const FEATURE_SURFACES = listEveryFeatureSurface({
     "touch_gesture",
   ],
   selection_translation: ["selection_toolbar", "context_menu", "shortcut"],
-  custom_ai_action: ["selection_toolbar", "context_menu", "shortcut", "video_subtitles"],
+  custom_ai_action: [
+    "selection_toolbar",
+    "context_menu",
+    "shortcut",
+    "video_subtitles",
+    "difficult_words",
+  ],
   input_translation: ["input_translation"],
   translation_hub: ["translation_hub"],
   video_subtitles: ["video_subtitles", "video_subtitles_auto", "shortcut"],
@@ -82,6 +102,7 @@ const FEATURE_SURFACES = listEveryFeatureSurface({
   note_save: ["selection_toolbar", "video_subtitles"],
   glossary: ["page_translation", "video_subtitles", "selection_toolbar", "input_translation"],
   word_annotation: ["selection_toolbar", "shortcut", "annotation_mode"],
+  difficult_words: ["popup", "floating_button", "shortcut"],
 })
 
 /** The tab a feature was used in, as reported by the message sender. */
@@ -139,7 +160,7 @@ interface BackgroundAnalyticsRuntime {
   getStorageItem: (key: LocalStorageKey) => Promise<unknown>
   posthog: BackgroundAnalyticsClient
   setStorageItem: (key: LocalStorageKey, value: unknown) => Promise<void>
-  warn: typeof logger.warn
+  warn: Logger["warn"]
 }
 
 const DEV_POSTHOG_TEST_UUID = "00000000-0000-0000-0000-000000000001"
@@ -186,7 +207,7 @@ function createDefaultRuntime(): BackgroundAnalyticsRuntime {
     getStorageItem,
     posthog,
     setStorageItem,
-    warn: logger.warn,
+    warn: log.warn,
   }
 }
 
@@ -242,10 +263,20 @@ function normalizeAnalyticsPropertyKey(key: string): string {
   return key.replaceAll(/[$_\-\s]/g, "").toLowerCase()
 }
 
+/**
+ * Kept although it says "model": its value is a Built-in AI catalog id, not a
+ * user's own model name. Only normalizeFeatureProviderAnalytics writes it, only
+ * on read-frog-built-in-ai events, and only after classifyBuiltInAiModel has
+ * checked it as a catalog id. Every other key with "model" in it still goes.
+ */
+const BUILT_IN_AI_MODEL_PROPERTY = "built_in_ai_model" satisfies keyof FeatureProviderAnalytics
+
 function isBlockedAnalyticsProperty(key: string, preserveRootToken: boolean): boolean {
   const normalizedKey = normalizeAnalyticsPropertyKey(key)
 
   if (preserveRootToken && key === "token") return false
+  // An event's own property only, like the token: never in $set or nested.
+  if (preserveRootToken && key === BUILT_IN_AI_MODEL_PROPERTY) return false
   if (BLOCKED_ANALYTICS_PROPERTY_KEYS.has(normalizedKey)) return true
   if (normalizedKey.startsWith("sdkdebug")) return true
   if (normalizedKey.startsWith("prevpageview") || normalizedKey.startsWith("previouspageview")) {
@@ -360,8 +391,8 @@ export function filterAnalyticsCaptureResult(data: CaptureResult | null): Captur
   return mutableFilteredData
 }
 
-function isLanguageCode(value: unknown): value is LangCodeISO6393 {
-  return langCodeISO6393Schema.safeParse(value).success
+function isLanguageCode(value: unknown): value is LanguageTag {
+  return languageTagSchema.safeParse(value).success
 }
 
 function isCharCount(value: unknown): value is number {
@@ -403,7 +434,11 @@ function normalizeFeatureUsedEvent(
   const common = {
     outcome: properties.outcome,
     latency_ms: properties.latency_ms,
-    ...normalizeFeatureProviderAnalytics(properties.provider, properties.backend_kind),
+    ...normalizeFeatureProviderAnalytics(
+      properties.provider,
+      properties.backend_kind,
+      properties.built_in_ai_model,
+    ),
     ...(properties.outcome === "failure" && isFailureReason(properties.failure_reason)
       ? { failure_reason: properties.failure_reason }
       : {}),
@@ -463,6 +498,16 @@ function normalizeFeatureUsedEvent(
       }
     })
     .with({ feature: "video_subtitles" }, (event) => {
+      if (!isLanguageCode(event.target_language)) return null
+      return {
+        ...common,
+        ...siteProperties,
+        feature: event.feature,
+        surface: event.surface,
+        target_language: event.target_language,
+      }
+    })
+    .with({ feature: "difficult_words" }, (event) => {
       if (!isLanguageCode(event.target_language)) return null
       return {
         ...common,
@@ -564,6 +609,42 @@ function normalizeFeatureUsedEvent(
     .exhaustive(() => null)
 }
 
+function isOneOf<const T extends string>(values: readonly T[], value: unknown): value is T {
+  return typeof value === "string" && (values as readonly string[]).includes(value)
+}
+
+/**
+ * Picks only the documented fields of a Built-in AI prompt event, and drops one with a
+ * value this version doesn't know, such as from a newer content script.
+ */
+export function normalizeBuiltInAiPromptEvent(
+  input: BuiltInAiPromptEvent,
+): BuiltInAiPromptEvent | null {
+  const { feature, kind, presentation, trigger } = input.properties
+  if (
+    !isOneOf(ANALYTICS_FEATURES, feature) ||
+    !isOneOf(BUILT_IN_AI_PROMPT_KINDS, kind) ||
+    !isOneOf(BUILT_IN_AI_PROMPT_PRESENTATIONS, presentation) ||
+    !isOneOf(BUILT_IN_AI_PROMPT_TRIGGERS, trigger)
+  ) {
+    return null
+  }
+
+  return match(input)
+    .with({ event: "built_in_ai_prompt_shown" }, ({ event }) => ({
+      event,
+      properties: { feature, kind, presentation, trigger },
+    }))
+    .with({ event: "built_in_ai_prompt_action" }, ({ event, properties }) => {
+      if (!isOneOf(BUILT_IN_AI_PROMPT_ACTIONS, properties.action)) return null
+      return {
+        event,
+        properties: { feature, kind, presentation, trigger, action: properties.action },
+      }
+    })
+    .otherwise(() => null)
+}
+
 export function createBackgroundAnalytics(
   runtime: BackgroundAnalyticsRuntime = createDefaultRuntime(),
 ) {
@@ -602,7 +683,7 @@ export function createBackgroundAnalytics(
       if (!missingConfigWarned) {
         missingConfigWarned = true
         runtime.warn(
-          "[Analytics] PostHog is disabled because WXT_POSTHOG_API_KEY or WXT_POSTHOG_HOST is missing",
+          "PostHog is disabled because WXT_POSTHOG_API_KEY or WXT_POSTHOG_HOST is missing",
         )
       }
       return null
@@ -654,10 +735,7 @@ export function createBackgroundAnalytics(
       client.capture(ANALYTICS_FEATURE_USED_EVENT, properties)
       return true
     } catch (error) {
-      runtime.warn(
-        `[Analytics] Failed to capture ${ANALYTICS_FEATURE_USED_EVENT} in background`,
-        error,
-      )
+      runtime.warn(`Failed to capture ${ANALYTICS_FEATURE_USED_EVENT} in background`, { error })
       return false
     }
   }
@@ -691,7 +769,7 @@ export function createBackgroundAnalytics(
       try {
         lastReportedDay = await featureUsageCache.getLastReportedDay(cacheKey)
       } catch (error) {
-        runtime.warn("[Analytics] Failed to read the daily feature usage cache", error)
+        runtime.warn("Failed to read the daily feature usage cache", { error })
       }
 
       if (lastReportedDay === currentDay) {
@@ -705,7 +783,7 @@ export function createBackgroundAnalytics(
       try {
         await featureUsageCache.setLastReportedDay(cacheKey, currentDay)
       } catch (error) {
-        runtime.warn("[Analytics] Failed to write the daily feature usage cache", error)
+        runtime.warn("Failed to write the daily feature usage cache", { error })
       }
     })
   }
@@ -724,7 +802,7 @@ export function createBackgroundAnalytics(
 
     const normalizedProperties = normalizeFeatureUsedEvent(properties, tab)
     if (!normalizedProperties) {
-      runtime.warn("[Analytics] Dropped an incomplete feature_used event")
+      runtime.warn("Dropped an incomplete feature_used event")
       return
     }
 
@@ -743,11 +821,39 @@ export function createBackgroundAnalytics(
     await captureFeatureUsedEventWithCache(normalizedProperties, runtime.featureUsageCache)
   }
 
+  /**
+   * The Built-in AI prompt's two events. Each prompt is one wall someone hit, so unlike
+   * `feature_used` there is no daily throttle: the count is the point. Off with the
+   * rest of analytics.
+   */
+  async function captureBuiltInAiPromptEventInBackground(
+    input: BuiltInAiPromptEvent,
+  ): Promise<void> {
+    if (!(await isAnalyticsEnabled())) {
+      return
+    }
+
+    const normalized = normalizeBuiltInAiPromptEvent(input)
+    if (!normalized) {
+      runtime.warn("Dropped an incomplete Built-in AI prompt event")
+      return
+    }
+
+    try {
+      const client = await getPostHogClient()
+      client?.capture(normalized.event, normalized.properties)
+    } catch (error) {
+      runtime.warn(`Failed to capture ${normalized.event} in background`, { error })
+    }
+  }
+
   return {
     captureFeatureUsedEventInBackground,
+    captureBuiltInAiPromptEventInBackground,
   }
 }
 
 const backgroundAnalytics = createBackgroundAnalytics()
 
-export const { captureFeatureUsedEventInBackground } = backgroundAnalytics
+export const { captureFeatureUsedEventInBackground, captureBuiltInAiPromptEventInBackground } =
+  backgroundAnalytics

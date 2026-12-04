@@ -10,7 +10,6 @@ Build the extension from source with the repository's pnpm and Node versions:
 ```sh
 pnpm install --frozen-lockfile
 pnpm build:safari
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer bash scripts/test-safari-native.sh
 ```
 
 The result is `.output/safari-mv3`. The build checks that its entry resources exist and that Chrome-only permissions did not leak into the Safari manifest.
@@ -81,7 +80,7 @@ The packaging script pins the bundle identifiers the Xcode 27 converter rewrites
 
 - Safari uses a nonpersistent background page and has no Chrome `offscreen` API. Speech uses the existing Edge TTS HTTP service, then decodes and plays audio in the page through Web Audio. The click handler resumes audio before asynchronous synthesis begins, respecting Safari's user-gesture requirement. Playback is scoped to the current page; Chrome and Firefox retain their existing background/offscreen playback.
 - Page translation, selection translation, input injection, popup and options UI use the existing extension code.
-- Account sign-in uses the official Read Frog website. Safari can omit website session cookies from extension requests even with host access and `credentials: "include"`. Account requests therefore run in an isolated extension script on an official website tab, with response bytes streamed over a private extension port. Returning to the extension refreshes its account state. When no official tab is open, signed-in requests use the containing App’s narrowly scoped native HTTP handler with fresh cookies from the current Safari cookie store. This path buffers responses (up to 8 MiB) before returning them; opening the official website enables incremental streaming for hosted account APIs. Native requests use an ephemeral session without a separate cookie jar, reject redirects, and apply server cookie refresh/logout back to Safari. Background requests never create or reopen website tabs. Explicit Log in and Web App actions still open the website. Cookies are not copied into extension storage. Other providers keep their normal network route.
+- Account sign-in reads the session cookie the API would see. Safari's extension background sends no cookies and keeps none a response sets ([webkit.org/b/260676](https://webkit.org/b/260676)), so the background reads the API's `.session_token` cookie itself and sends its value as `Authorization: Bearer`, exactly as the cookie stores it. It also makes the cookie changes the API's responses ask for: clearing the cookie on sign-out, and moving its expiry when `get-session` reports a later end. Because the API extends a session on ordinary API traffic without saying until when, a `get-session` goes out once a day so a reader who only translates is not signed out a week after their last visit. Reading the cookie needs host permission for the API's site; without it Safari returns no cookie and Safari asks before letting the extension read it, so the account menu offers to grant access. The value lives nowhere but the cookie and each request; other providers keep their normal network route.
 - Google Drive sign-in uses a dedicated Safari tab to complete the same Google OAuth flow as Chrome. The callback must match the tab, exact registered origin/path and a random login state. Closing the sign-in tab cancels the attempt; timeout and navigation failure remove its listeners. Local configuration import/export and backups remain available.
 - Safari has no `sidePanel` API, so its permission and manifest entry are excluded. The floating button's panel action falls back to page translation on Safari and the option is hidden from settings; the subtitles sidebar has no Safari host yet. The normal floating translation button remains available.
 - Xcode's converter may warn about `type`, `persistent`, and `world`. These are retained for the background-page and main-world content-script behavior; verify runtime behavior on each supported Safari release instead of removing them blindly.
@@ -98,10 +97,9 @@ Using the same upstream client preserves the Google application identity and req
 
 ```sh
 SKIP_FREE_API=true pnpm test
-pnpm lint
+pnpm type-check
 pnpm fmt:check
 pnpm build:safari
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer bash scripts/test-safari-native.sh
 ```
 
 In Safari, verify page translation and restoration, selected-text streaming translation, the settings page, provider connection testing, input replacement on a test page, Google Drive upload/download readback, video subtitle translation during playback, and speech completion (not just a successful synthesis response). API availability requires a working provider; an HTTP success with empty model output is not sufficient proof.

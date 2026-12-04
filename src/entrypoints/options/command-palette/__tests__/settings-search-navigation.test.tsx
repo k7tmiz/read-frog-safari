@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { createStore, Provider } from "jotai"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { SettingsSearch } from "../settings-search"
 
 const mockedRouter = vi.hoisted(() => ({
@@ -21,6 +21,15 @@ const mockedSectionScroll = vi.hoisted(() => ({
   scrollToSectionWhenReady: vi
     .fn<(sectionId: string) => Promise<boolean>>()
     .mockResolvedValue(true),
+}))
+
+const mockedSimpleMode = vi.hoisted(() => ({ subtitlesOff: false }))
+
+vi.mock("../../pages/advanced/simple-mode/links", () => ({
+  buildTurnOnLink: (_config: unknown, tag: unknown) =>
+    tag === "videoSubtitles" && mockedSimpleMode.subtitlesOff
+      ? "/advanced/simple-mode?section=simple-mode-videoSubtitles"
+      : undefined,
 }))
 
 vi.mock("#imports", () => ({
@@ -52,7 +61,25 @@ vi.mock("../search-items", () => ({
       titleKey: "translation-mode-title",
       pageKey: "translation-page",
     },
+    {
+      sectionId: "subtitles-ai-quota",
+      route: "/usage",
+      titleKey: "subtitles-quota-title",
+      pageKey: "usage-page",
+      feature: "videoSubtitles",
+    },
+    {
+      sectionId: "floating-button-click-action",
+      route: "/floating-button",
+      gate: "sidePanel",
+      titleKey: "click-action-title",
+      pageKey: "floating-button-page",
+    },
   ],
+}))
+
+vi.mock("../../pages/difficult-words/access", () => ({
+  useIsDifficultWordsOpen: () => false,
 }))
 
 vi.mock("../section-scroll", () => ({
@@ -90,6 +117,7 @@ describe("settings search navigation", () => {
     mockedRouter.location.pathname = "/"
     mockedRouter.location.search = ""
     mockedRouter.location.key = "loc-1"
+    mockedSimpleMode.subtitlesOff = false
 
     mockedSectionScroll.buildSectionSearch.mockClear()
     mockedSectionScroll.buildSectionSearch.mockImplementation(
@@ -99,6 +127,28 @@ describe("settings search navigation", () => {
     mockedSectionScroll.getSectionIdFromSearch.mockReturnValue(null)
     mockedSectionScroll.scrollToSectionWhenReady.mockReset()
     mockedSectionScroll.scrollToSectionWhenReady.mockResolvedValue(true)
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  it.each(["chrome", "edge", "firefox"])(
+    "finds the floating button's click action in %s",
+    (target) => {
+      vi.stubEnv("BROWSER", target)
+      renderSettingsSearch()
+
+      expect(screen.getByRole("button", { name: "click-action-title" })).toBeInTheDocument()
+    },
+  )
+
+  it("leaves the floating button's click action out in Safari, which has no side panel to open", () => {
+    vi.stubEnv("BROWSER", "safari")
+    renderSettingsSearch()
+
+    expect(screen.queryByRole("button", { name: "click-action-title" })).toBeNull()
+    expect(screen.getByRole("button", { name: "translation-mode-title" })).toBeInTheDocument()
   })
 
   it("navigates with section query when target route differs", () => {
@@ -112,6 +162,30 @@ describe("settings search navigation", () => {
       search: "?section=translation-mode",
     })
     expect(mockedSectionScroll.scrollToSectionWhenReady).not.toHaveBeenCalled()
+  })
+
+  it("opens a feature's section like any other while the feature is on", () => {
+    renderSettingsSearch()
+
+    fireEvent.click(screen.getByRole("button", { name: "subtitles-quota-title" }))
+
+    expect(mockedRouter.navigate).toHaveBeenCalledWith({
+      pathname: "/usage",
+      search: "?section=subtitles-ai-quota",
+    })
+  })
+
+  it("lands on the feature's switch when simple mode turned it off", () => {
+    mockedSimpleMode.subtitlesOff = true
+
+    renderSettingsSearch()
+
+    fireEvent.click(screen.getByRole("button", { name: "subtitles-quota-title" }))
+
+    expect(mockedRouter.navigate).toHaveBeenCalledTimes(1)
+    expect(mockedRouter.navigate).toHaveBeenCalledWith(
+      "/advanced/simple-mode?section=simple-mode-videoSubtitles",
+    )
   })
 
   it("scrolls directly when current location already matches route and section", () => {

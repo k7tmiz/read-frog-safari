@@ -1,3 +1,5 @@
+import type { SubtitlesPlatform } from "@/types/config/subtitles"
+
 // Timing constants
 export const NAVIGATION_HANDLER_DELAY = 1000
 export const FETCH_CHECK_INTERVAL = 100
@@ -23,6 +25,21 @@ export const TRANSLATION_BATCH_SIZE = 5
 export const TRANSLATE_LOOK_AHEAD_MS = 30_000
 export const PROCESS_LOOK_AHEAD_MS = 60_000
 export const MAX_LOOKAHEAD_RATE = 4
+// A line this close to showing (scaled with playback rate) without its translation gets a
+// machine one meanwhile; a few hundred milliseconds of Microsoft land before it shows.
+export const MACHINE_PLACEHOLDER_LEAD_MS = 1_500
+// A failed batch goes again this long after it failed, or as soon as another batch comes back:
+// a provider that is down is asked every 10 s instead of in a loop, and a paused or short
+// video, which sends no new batch, still gets its lines once the provider is back.
+export const FAILED_BATCH_RETRY_MS = 10_000
+// Requests wait this long after a seek starts, and another seek meanwhile starts the wait
+// again: a held seek key, a seek every 30–90 ms, then sends once, for where it lands, instead
+// of a look-ahead window for every place it passes. Only time tells it from separate seeks.
+export const SEEK_SETTLE_MS = 200
+// What failed goes again once the video has played on this long after a pause: play and pause
+// in quick succession, or a drag along the progress bar, send once at most, and only if the
+// video ends up playing.
+export const PLAY_RETRY_SETTLE_MS = 500
 
 // DOM IDs
 export const READ_FROG_SUBTITLES_UI_HOST_ID = "read-frog-subtitles-ui-host"
@@ -73,6 +90,8 @@ export const XCOM_STATUS_POLL_INTERVAL_MS = 2000
 export const XCOM_PLAYER_MUTATION_DEBOUNCE_MS = 50
 // x.com renders captions from a partial duplicate track labelled like this.
 export const XCOM_RENDER_TRACK_LABEL = "clone"
+// x.com labels the captions it generates like this; only uploaded ones count from 01:00:00.
+export const XCOM_AUTO_GENERATED_TRACK_MARK = "(auto-generated)"
 
 // Netflix specific
 export const NETFLIX_WATCH_PATH_PATTERN = /^\/watch\/(\d+)/
@@ -97,6 +116,40 @@ export const NETFLIX_PAGE_POLL_INTERVAL_MS = 100
 export const NETFLIX_WATCH_POLL_INTERVAL_MS = 1000
 export const NETFLIX_TRANSLATE_BUTTON_ZOOM = 1.4
 
+// Prime Video specific
+// Outside these stores Prime Video plays on primevideo.com; in them, under `/gp/video`, after
+// `/-/<lang>` when the store is shown in another language.
+export const PRIME_VIDEO_AMAZON_HOSTS: readonly string[] = [
+  "www.amazon.com",
+  "www.amazon.co.uk",
+  "www.amazon.de",
+  "www.amazon.co.jp",
+]
+export const PRIME_VIDEO_MATCHES = [
+  "*://www.primevideo.com/*",
+  ...PRIME_VIDEO_AMAZON_HOSTS.flatMap((host) => [
+    `*://${host}/gp/video/*`,
+    `*://${host}/-/*/gp/video/*`,
+  ]),
+]
+// Holds the video and, beside it, the controls layer, which takes clicks over the whole video;
+// the overlay goes after both, so its menu stays above them.
+export const PRIME_VIDEO_PLAYER_SELECTOR = "#dv-web-player"
+export const PRIME_VIDEO_VIDEO_SELECTOR = `${PRIME_VIDEO_PLAYER_SELECTOR} video`
+export const PRIME_VIDEO_FULLSCREEN_BUTTON_SELECTOR = "#atvwebplayersdk-fullscreen-toggle-button"
+export const PRIME_VIDEO_SETTINGS_BUTTON_SELECTOR = "#atvwebplayersdk-settings-button"
+// Prime takes its controls out of the page while they hide, this handle with them.
+export const PRIME_VIDEO_PROGRESS_HANDLE_SELECTOR = ".atvwebplayersdk-progress-bar-handle"
+export const PRIME_VIDEO_NATIVE_SUBTITLES_SELECTOR = ".atvwebplayersdk-captions-text"
+export const PRIME_VIDEO_PLAYBACK_RESOURCES_URL_PATTERN =
+  /^https:\/\/[^/]+\/playback\/prs\/GetVodPlaybackResources\?/
+// The page script marks the player's video with the title it plays, which no url names.
+export const PRIME_VIDEO_TITLE_ID_ATTRIBUTE = "data-read-frog-title-id"
+export const PRIME_VIDEO_SUBTITLES_REQUEST_TYPE = "READ_FROG_PRIME_VIDEO_SUBTITLES"
+export const PRIME_VIDEO_SUBTITLES_RESPONSE_TYPE = "READ_FROG_PRIME_VIDEO_SUBTITLES_DONE"
+// A title's listed length and its video's may differ by this much and still be the same title.
+export const PRIME_VIDEO_DURATION_TOLERANCE_MS = 1000
+
 // edX specific
 export const EDX_VIDEO_SELECTOR = ".video[data-metadata]"
 export const EDX_HTML5_VIDEO_SELECTOR = ".video-player video"
@@ -120,26 +173,38 @@ export const UDEMY_INACTIVE_CONTROLS_SELECTOR = `[class*='--user-inactive--']:ha
 export const UDEMY_NATIVE_SUBTITLES_SELECTOR = "[id$='-captions-display-container']"
 
 // Bilibili specific
-export const BILIBILI_PLAYER_SELECTOR = ".bpx-player-container"
+// The recommendations play muted previews in bpx players of their own; a selector the whole page
+// is searched with leaves those out, or it can find a preview before the video being watched.
+const OUTSIDE_BILIBILI_PREVIEWS = ":not(.v-recommend-inline-player *)"
+export const BILIBILI_PLAYER_SELECTOR = `.bpx-player-container${OUTSIDE_BILIBILI_PREVIEWS}`
 // The video and its controls, without the danmaku bar the player container also holds below them.
-export const BILIBILI_VIDEO_AREA_SELECTOR = ".bpx-player-video-area"
+export const BILIBILI_VIDEO_AREA_SELECTOR = `.bpx-player-video-area${OUTSIDE_BILIBILI_PREVIEWS}`
 export const BILIBILI_CONTROLS_SELECTOR = ".bpx-player-control-wrap"
-export const BILIBILI_CONTROLS_BAR_SELECTOR = ".bpx-player-control-bottom-right"
+export const BILIBILI_CONTROLS_BAR_SELECTOR = `.bpx-player-control-bottom-right${OUTSIDE_BILIBILI_PREVIEWS}`
 // The player's own buttons, which sit at the top of a taller controls row.
 export const BILIBILI_CONTROL_BUTTON_HEIGHT = 22
-export const BILIBILI_NATIVE_SUBTITLES_SELECTOR = ".bpx-player-subtitle-wrap"
+export const BILIBILI_NATIVE_SUBTITLES_SELECTOR = `.bpx-player-subtitle-wrap${OUTSIDE_BILIBILI_PREVIEWS}`
 // The player's own signed request; an unsigned one answers with another video's subtitles.
 export const BILIBILI_PLAYER_INFO_URL_PATTERN =
   /^(?:https:)?\/\/api\.bilibili\.com\/x\/player\/wbi\/v2\?/
 export const BILIBILI_SUBTITLES_REQUEST_TYPE = "READ_FROG_BILIBILI_SUBTITLES"
 export const BILIBILI_SUBTITLES_RESPONSE_TYPE = "READ_FROG_BILIBILI_SUBTITLES_DONE"
+export const BILIBILI_PLAYING_PART_REQUEST_TYPE = "READ_FROG_BILIBILI_PLAYING_PART"
+export const BILIBILI_PLAYING_PART_RESPONSE_TYPE = "READ_FROG_BILIBILI_PLAYING_PART_DONE"
 // The page script waits this long for the player to reach the part and report its subtitle list.
 export const BILIBILI_PAGE_WAIT_TIMEOUT_MS = 5000
 // A page script injected after the player asked repeats the player's request once, within this.
 export const BILIBILI_PLAYER_INFO_REFETCH_TIMEOUT_MS = 3000
-// Outwaits the page's wait and its one repeated request, with room for a throttled background tab.
+// Room for the page script's answer to arrive in a throttled background tab.
+const BILIBILI_THROTTLED_TAB_MARGIN_MS = 2000
+// Outwaits the page's wait and its one repeated request.
 export const BILIBILI_POST_MESSAGE_TIMEOUT_MS =
-  BILIBILI_PAGE_WAIT_TIMEOUT_MS + BILIBILI_PLAYER_INFO_REFETCH_TIMEOUT_MS + 2000
+  BILIBILI_PAGE_WAIT_TIMEOUT_MS +
+  BILIBILI_PLAYER_INFO_REFETCH_TIMEOUT_MS +
+  BILIBILI_THROTTLED_TAB_MARGIN_MS
+// Outwaits the page's wait for the player to reach the part.
+export const BILIBILI_PLAYING_PART_TIMEOUT_MS =
+  BILIBILI_PAGE_WAIT_TIMEOUT_MS + BILIBILI_THROTTLED_TAB_MARGIN_MS
 export const BILIBILI_PAGE_POLL_INTERVAL_MS = 100
 
 // YouTube player wait constants
@@ -230,3 +295,14 @@ export const SUBTITLE_CSS_PRESETS: Record<SubtitleCssPresetId, string> = {
 // Subtitles source
 export const SUBTITLES_SOURCE = { NATIVE: "native", AI: "ai" } as const
 export type SubtitlesSource = (typeof SUBTITLES_SOURCE)[keyof typeof SUBTITLES_SOURCE]
+
+// Brand names, so they stay the same in every UI language.
+export const SUBTITLES_PLATFORM_NAMES = {
+  youtube: "YouTube",
+  xcom: "X",
+  netflix: "Netflix",
+  bilibili: "Bilibili",
+  udemy: "Udemy",
+  edx: "edX",
+  primevideo: "Prime Video",
+} as const satisfies Record<SubtitlesPlatform, string>

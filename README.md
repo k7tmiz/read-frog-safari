@@ -23,14 +23,14 @@
 Read Frog itself is upstream's work. This repository keeps the extension source tracking
 `mengxi-ream/read-frog` and adds only the macOS Safari host:
 
-| Area         | What is different here                                                                                                                                                           |
-| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Packaging    | Swift host app generated with `safari-web-extension-converter`, built as a universal binary                                                                                      |
-| Manifest     | `sidePanel`, `offscreen` and `identity` are dropped; a nonpersistent background page replaces the service worker                                                                 |
-| Account      | Session requests go through the containing app's native `SafariWebExtensionHandler` or an official-website tab, because Safari withholds website cookies from extension requests |
-| Google Drive | OAuth runs in a dedicated Safari tab instead of `browser.identity`                                                                                                               |
-| Speech       | Edge TTS audio is decoded and played with Web Audio in the page, inside the click gesture                                                                                        |
-| Releases     | Built, signed and published by GitHub Actions on a macOS runner                                                                                                                  |
+| Area         | What is different here                                                                                                                                                  |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Packaging    | Swift host app generated with `safari-web-extension-converter`, built as a universal binary                                                                             |
+| Manifest     | `sidePanel`, `offscreen` and `identity` are dropped; a nonpersistent background page replaces the service worker                                                        |
+| Account      | The background reads the API's `.session_token` cookie itself and sends it as `Authorization: Bearer`, because Safari's extension background sends and keeps no cookies |
+| Google Drive | OAuth runs in a dedicated Safari tab instead of `browser.identity`                                                                                                      |
+| Speech       | Edge TTS audio is decoded and played with Web Audio in the page, inside the click gesture                                                                               |
+| Releases     | Built, signed and published by GitHub Actions on a macOS runner                                                                                                         |
 
 Every release notes the upstream version it contains. See
 [`readmes/README.safari.md`](./readmes/README.safari.md) for the full technical account.

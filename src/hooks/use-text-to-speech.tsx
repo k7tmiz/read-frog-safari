@@ -4,6 +4,11 @@ import type {
   SurfaceByFeature,
 } from "@/types/analytics"
 import type { TTSConfig } from "@/types/config/tts"
+import type {
+  TTSPlaybackStartRequest,
+  TTSPlaybackStartResponse,
+  TTSPlaybackStopRequest,
+} from "@/types/tts-playback"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { useAtomValue } from "jotai"
 import { useRef, useState } from "react"
@@ -16,22 +21,21 @@ import { configFieldsAtomMap } from "@/utils/atoms/config"
 import { detectLanguage } from "@/utils/content/language"
 import { getRandomUUID } from "@/utils/crypto-polyfill"
 import { i18n } from "@/utils/i18n"
-import { logger } from "@/utils/logger"
+import { createLogger } from "@/utils/logging/logger"
 import { sendMessage } from "@/utils/message"
 import { splitTextByUtf8Bytes } from "@/utils/server/edge-tts/chunk"
-import { WebAudioPlaybackController } from "@/utils/tts-playback/web-audio-controller"
+import {
+  PLAYBACK_BLOCKED_MESSAGE,
+  WebAudioPlaybackController,
+} from "@/utils/tts-playback/web-audio-controller"
 
-const safariPlayback =
-  import.meta.env.BROWSER === "safari" ? new WebAudioPlaybackController() : null
+const log = createLogger("use-text-to-speech")
 
 interface PlayAudioParams {
   text: string
   ttsConfig: TTSConfig
   analyticsContext: FeatureUsageContext<"text_to_speech"> & FeatureProviderAnalytics
   forcedVoice?: string
-  // Safari plays audio in the content script, so resume() has to happen inside
-  // the user gesture that started the request.
-  playbackReady?: Promise<void>
   // A run nobody pressed for (a layout reading a field as the answer arrives)
   // fails without a toast; pressing the trigger tries again and reports it.
   quiet?: boolean
@@ -43,6 +47,33 @@ interface SynthesizedAudioChunk {
 }
 
 const TTS_ERROR_TOAST_ID = "tts-synthesize-error"
+
+// Safari plays in the document that asked, through one player that every
+// reader in the document shares: its extension background cannot play audio,
+// and it has no offscreen document. Every other browser plays from the
+// background, which keeps one player for all tabs.
+const documentPlayback =
+  import.meta.env.BROWSER === "safari" ? new WebAudioPlaybackController() : null
+
+async function preparePlayback(): Promise<void> {
+  // Safari's player was prepared in play(), while the click still counted.
+  if (documentPlayback) return
+  await sendMessage("ttsPlaybackPrepare")
+}
+
+async function startPlayback(request: TTSPlaybackStartRequest): Promise<TTSPlaybackStartResponse> {
+  return documentPlayback
+    ? documentPlayback.play(request)
+    : sendMessage("ttsPlaybackStart", request)
+}
+
+function stopPlayback(request: TTSPlaybackStopRequest): void {
+  if (documentPlayback) {
+    documentPlayback.stop(request)
+    return
+  }
+  void sendMessage("ttsPlaybackStop", request).catch(() => {})
+}
 
 function toSignedValue(value: number, unit: "%" | "Hz"): string {
   return `${value >= 0 ? "+" : ""}${value}${unit}`
@@ -74,7 +105,7 @@ async function resolveVoiceForText(
   forcedVoice?: string,
 ): Promise<string> {
   if (forcedVoice) {
-    logger.info("[TextToSpeech] Using forced voice for text", {
+    log.debug("Using forced voice for text", {
       text,
       forcedVoice,
     })
@@ -88,7 +119,7 @@ async function resolveVoiceForText(
     // what happened and how to choose a working detection mode.
     llmFallbackToastContext: "speak",
   })
-  logger.info("[TextToSpeech] Resolving voice for text", {
+  log.debug("Resolving voice for text", {
     text,
     detectedLanguage,
     enableLLM,
@@ -114,7 +145,24 @@ function getTTSFriendlyErrorDescription(error: Error): string | undefined {
     return "Edge TTS is temporarily unavailable. Please check your network and retry."
   }
 
+  if (error.message.includes("message channel closed")) {
+    return "Audio playback was interrupted. Please try again."
+  }
+
+  if (error.message.includes(PLAYBACK_BLOCKED_MESSAGE)) {
+    return i18n.t("speak.playbackBlocked")
+  }
+
   return error.message || undefined
+}
+
+function getTTSErrorTitle(error: Error): string {
+  // The speech was generated; Safari would not play it.
+  if (error.message.includes(PLAYBACK_BLOCKED_MESSAGE)) {
+    return i18n.t("speak.failedToPlaySound")
+  }
+
+  return i18n.t("speak.failedToGenerateSpeech")
 }
 
 async function synthesizeEdgeTTSAudioChunk(
@@ -161,8 +209,7 @@ export function useTextToSpeech(
     const activeRequestId = activeRequestIdRef.current
     activeRequestIdRef.current = null
     if (activeRequestId) {
-      if (safariPlayback) safariPlayback.stop({ requestId: activeRequestId })
-      else void sendMessage("ttsPlaybackStop", { requestId: activeRequestId }).catch(() => {})
+      stopPlayback({ requestId: activeRequestId })
     }
 
     setIsPlaying(false)
@@ -174,7 +221,7 @@ export function useTextToSpeech(
     meta: {
       suppressToast: true,
     },
-    mutationFn: async ({ text, ttsConfig, analyticsContext, forcedVoice, playbackReady }) => {
+    mutationFn: async ({ text, ttsConfig, analyticsContext, forcedVoice }) => {
       stop()
       shouldStopRef.current = false
 
@@ -190,15 +237,18 @@ export function useTextToSpeech(
           ttsConfig,
           analyticsContext,
           forcedVoice,
-          playbackReady,
         })
       } catch (error) {
         // A run the user already stopped or replaced reports nothing.
         if (isSuperseded()) return
+        // The failed run may have left its audio playing.
+        activeRequestIdRef.current = null
+        stopPlayback({ requestId })
         throw error
       }
     },
     onError: (error, variables) => {
+      log.warn("Text-to-speech playback failed", { error })
       void trackFeatureUsed({
         ...variables.analyticsContext,
         outcome: "failure",
@@ -207,12 +257,11 @@ export function useTextToSpeech(
       if (!variables.quiet) {
         toastManager.add({
           type: "error",
-          title: i18n.t("speak.failedToGenerateSpeech"),
+          title: getTTSErrorTitle(error),
           id: TTS_ERROR_TOAST_ID,
           description: getTTSFriendlyErrorDescription(error),
         })
       }
-      activeRequestIdRef.current = null
       setIsPlaying(false)
       setCurrentChunk(0)
       setTotalChunks(0)
@@ -222,7 +271,7 @@ export function useTextToSpeech(
   async function runPlayback(
     requestId: string,
     isSuperseded: () => boolean,
-    { text, ttsConfig, analyticsContext, forcedVoice, playbackReady }: PlayAudioParams,
+    { text, ttsConfig, analyticsContext, forcedVoice }: PlayAudioParams,
   ) {
     let didStartPlayback = false
 
@@ -237,16 +286,13 @@ export function useTextToSpeech(
     }
     const chunks = splitTextByUtf8Bytes(text)
     setTotalChunks(chunks.length)
-    // Safari has no offscreen document, so the content script's AudioContext
-    // has to be resumed here, while the play() gesture is still valid.
-    if (safariPlayback) await playbackReady
-    else await sendMessage("ttsPlaybackPrepare")
+    await preparePlayback()
     if (isSuperseded()) {
       return
     }
 
     const fetchChunkAudio = async (chunk: string) => {
-      logger.info("[TextToSpeech] Fetching chunk audio", {
+      log.debug("Fetching chunk audio", {
         text: chunk,
         voice: selectedVoice,
         rate: ttsConfig.rate,
@@ -277,14 +323,11 @@ export function useTextToSpeech(
       // isPlaying belongs to the active run; a superseded one leaves it alone.
       if (!isSuperseded()) setIsPlaying(true)
       try {
-        const playbackRequest = {
+        const playbackResult = await startPlayback({
           requestId,
           audioBase64: audioChunk.audioBase64,
           contentType: audioChunk.contentType,
-        }
-        const playbackResult = safariPlayback
-          ? await safariPlayback.play(playbackRequest)
-          : await sendMessage("ttsPlaybackStart", playbackRequest)
+        })
         if (playbackResult.ok) {
           didStartPlayback = true
         }
@@ -303,6 +346,8 @@ export function useTextToSpeech(
       const currentAudioPromise = fetchChunkAudio(chunks[index]!)
       const nextAudioPromise =
         index + 1 < chunks.length ? fetchChunkAudio(chunks[index + 1]!) : null
+      // The loop may exit before awaiting this; the await below still rethrows.
+      void nextAudioPromise?.catch(() => {})
       const audioChunk = await currentAudioPromise
 
       if (isSuperseded()) {
@@ -344,13 +389,11 @@ export function useTextToSpeech(
       quiet?: boolean
     },
   ) => {
-    // Keep resume() synchronous with the user's gesture; mutationFn runs later.
-    const playbackReady = safariPlayback?.prepare()
-    void playbackReady?.catch(() => {})
+    // Inside the click, before anything is awaited: Safari starts audio only then.
+    documentPlayback?.prepare()
     return playMutation.mutateAsync({
       text,
       ttsConfig,
-      playbackReady,
       forcedVoice: options?.forcedVoice,
       quiet: options?.quiet,
       analyticsContext: {

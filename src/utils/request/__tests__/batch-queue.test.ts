@@ -1,10 +1,10 @@
 import type { Config } from "@/types/config/config"
 import type { ProviderConfig } from "@/types/config/provider"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { parseBatchResult } from "@/entrypoints/background/translation-queues"
 import { BATCH_SEPARATOR } from "@/utils/constants/prompt"
 import { Sha256Hex } from "@/utils/hash"
 import { executeTranslate } from "@/utils/host/translate/execute-translate"
+import { parseBatchResult } from "@/utils/prompts/batch-format"
 import { BatchQueue } from "../batch-queue"
 import { RequestQueue } from "../request-queue"
 
@@ -41,8 +41,8 @@ function mockTranslateError(error: Error) {
 
 // Test configurations
 const sampleLangConfig: Config["language"] = {
-  sourceCode: "eng",
-  targetCode: "cmn",
+  sourceCode: "en",
+  targetCode: "zh-Hans",
   level: "beginner",
 }
 
@@ -268,8 +268,8 @@ describe("batchQueue – batching logic", () => {
     const requestQueue = new RequestQueue(baseRequestQueueConfig)
     const batchQueue = createBatchQueue(requestQueue)
 
-    const config1 = { ...sampleLangConfig, targetCode: "eng" as const }
-    const config2 = { ...sampleLangConfig, targetCode: "cmn" as const }
+    const config1 = { ...sampleLangConfig, targetCode: "en" as const }
+    const config2 = { ...sampleLangConfig, targetCode: "zh-Hans" as const }
 
     const promises = [
       batchQueue.enqueue({
@@ -385,7 +385,10 @@ describe("batchQueue – error handling", () => {
     vi.advanceTimersByTime(baseBatchConfig.batchDelay)
     vi.advanceTimersByTime(0)
 
-    await expect(Promise.all(promises)).rejects.toThrow("Batch result count mismatch")
+    // Counts only: the error goes to the local log, and the results are the user's page.
+    await expect(Promise.all(promises)).rejects.toThrow(
+      /^Batch result count mismatch: expected 2, got 1$/,
+    )
   })
 
   it("retries BatchCountMismatchError with exponential backoff", async () => {

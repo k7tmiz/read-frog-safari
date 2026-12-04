@@ -1,6 +1,19 @@
-import type { LangCodeISO6393 } from "@read-frog/definitions"
+import type { VocabEvent, VocabJudgeBlock, VocabLang } from "@read-frog/api-contract"
+import type { LanguageTag } from "@read-frog/definitions"
+import type {
+  DifficultWordLemmaChange,
+  DifficultWordSeen,
+  DifficultWordsAccess,
+  DifficultWordsJudgeResponse,
+  DifficultWordsTabState,
+  DifficultWordsThresholdChange,
+} from "./difficult-words/types"
 import type { GuideDictionaryNotebaseCompletionInput } from "./guide/dictionary-notebase"
-import type { FeatureUsageContext, FeatureUsedEventProperties } from "@/types/analytics"
+import type {
+  BuiltInAiPromptEvent,
+  FeatureUsageContext,
+  FeatureUsedEventProperties,
+} from "@/types/analytics"
 import type {
   BackgroundGenerateTextPayload,
   BackgroundGenerateTextResponse,
@@ -19,9 +32,14 @@ import type {
   TTSPlaybackStartResponse,
   TTSPlaybackStopRequest,
 } from "@/types/tts-playback"
+import type { FreeTranslateProviderId } from "@/utils/config/free-translate-provider"
+import type { DiagnosticsReport } from "@/utils/diagnostics/report"
 import type { GlossarySnapshot } from "@/utils/glossary/active-matcher"
 import type { MatchedTerm } from "@/utils/glossary/types"
 import type { HostedAiStatus } from "@/utils/hosted-ai/types"
+import type { LogRecord } from "@/utils/logging/logger"
+import type { ForwardingLogContext } from "@/utils/logging/stored-record"
+import type { PdfReadFailure } from "@/utils/pdf-reader-handoff/read-pdf"
 import type { PromptableProviderRef, SerializableProviderRef } from "@/utils/providers/provider-ref"
 import type { EdgeTTSVoice } from "@/utils/server/edge-tts/types"
 import { defineExtensionMessaging } from "@webext-core/messaging"
@@ -43,13 +61,19 @@ interface ProtocolMap {
   >
   // config
   getInitialConfig: () => Config | null
+  // The machine translator a guest can use instead of Built-in AI: Google where this
+  // network reaches it, Microsoft otherwise. Probed in the background, once a session.
+  getFreeTranslateProviderId: () => FreeTranslateProviderId
+  // Automatic page translation may ask to upgrade in a dialog once a browser session; the
+  // first ask gets true. Kept in the background: content scripts can't read session storage.
+  claimBuiltInAiAutoPrompt: () => boolean
   // glossary — the terms live in IndexedDB, which a content script cannot open,
   // so it asks the background once per page and compiles a matcher locally.
   // `url` says which page is asking; glossaries scoped to other sites are left
   // out of the answer rather than filtered on arrival.
   getGlossarySnapshot: (data: {
     url: string | undefined
-    targetLang: LangCodeISO6393
+    targetLang: LanguageTag
   }) => Promise<GlossarySnapshot>
   // translation state
   getEnablePageTranslationByTabId: (data: { tabId: number }) => boolean | undefined
@@ -72,26 +96,45 @@ interface ProtocolMap {
   ensureIframeHostContentInjected: (data: { tabId?: number }) => void
   injectCurrentIframesAfterTopFrameNodeTranslation: () => void
   activateSameOriginIframeSelectionRuntime: () => boolean
+  // The url of the tab a frame is in: a frame can't read it when the page
+  // around it is on another site.
+  getSenderTabUrl: () => string | null
   reportDetectedPageLanguage: (data: {
-    detectedCodeOrUnd: LangCodeISO6393 | "und"
+    detectedCodeOrUnd: LanguageTag | "und"
     url: string
   }) => void
   refreshDetectedPageLanguage: () => void
-  getDetectedCode: () => LangCodeISO6393
-  detectedPageLanguageChanged: (data: { detectedCode: LangCodeISO6393 }) => void
+  getDetectedCode: () => LanguageTag
+  detectedPageLanguageChanged: (data: { detectedCode: LanguageTag }) => void
   // ask host to start page translation
   askManagerToTogglePageTranslation: (data: {
     enabled: boolean
     analyticsContext?: FeatureUsageContext<"page_translation">
   }) => void
-  openSelectionTranslationFromContextMenu: (data: { selectionText: string }) => void
+  // `fromEbookSection`: the menu was opened in a book section of the ebook
+  // reader, which relays its selection to the receiving top frame.
+  openSelectionTranslationFromContextMenu: (data: {
+    selectionText: string
+    fromEbookSection?: boolean
+  }) => void
   openSelectionCustomActionFromContextMenu: (data: {
     actionId: string
     selectionText: string
+    fromEbookSection?: boolean
   }) => void
-  readAloudSelectionFromContextMenu: (data: { selectionText: string }) => void
+  readAloudSelectionFromContextMenu: (data: {
+    selectionText: string
+    fromEbookSection?: boolean
+  }) => void
+  // The selection toolbar's "Until I reload this page", kept for the whole tab
+  hideSelectionToolbarUntilReload: () => void
+  isSelectionToolbarHiddenUntilReload: () => boolean
+  selectionToolbarHiddenUntilReload: () => void
+  // popup → the tab's top frame: open or close the "Diagnose this page" panel
+  togglePageTranslationDiagnostics: () => void
   // analytics
   trackFeatureUsedEvent: (data: FeatureUsedEventProperties) => void
+  trackBuiltInAiPromptEvent: (data: BuiltInAiPromptEvent) => void
   // user guide
   pinStateChanged: (data: { isPinned: boolean }) => void
   getPinState: () => boolean
@@ -156,6 +199,13 @@ interface ProtocolMap {
     glossaryTerms?: MatchedTerm[]
     glossaryRevision?: number
   }) => Promise<string>
+  // A machine translation of one line, shown until the AI one arrives; its own
+  // queue, so a pause on the AI provider's does not hold it.
+  translateSubtitleWithMachine: (data: {
+    text: string
+    langConfig: Config["language"]
+    hash: string
+  }) => Promise<string>
   getSubtitlesSummary: (data: {
     videoTitle: string
     subtitlesContext: string
@@ -185,8 +235,35 @@ interface ProtocolMap {
   // because content scripts cannot read the session storage that cache lives in.
   // Null means "no verdict" (fetch failed); callers fail open on it.
   getHostedAiStatus: () => Promise<HostedAiStatus | null>
+  // difficult words. The background owns the server traffic: the access
+  // verdict, cached for every tab, and the queue of what the reader did with
+  // marked words, which must outlive the page it happened on.
+  // `fresh` skips the cached verdict: the popup asks it so a new grant shows at once.
+  getDifficultWordsAccess: (data?: { fresh?: boolean }) => DifficultWordsAccess
+  // `events` are queued first, so the blocks are judged with them counted. An
+  // undo among them waits for the request carrying the record it takes back.
+  judgeDifficultWords: (data: {
+    own?: LanguageTag
+    blocks: VocabJudgeBlock[]
+    events?: VocabEvent[]
+  }) => DifficultWordsJudgeResponse
+  recordDifficultWordEvents: (data: { events: VocabEvent[] }) => void
+  // Marked words the reader saw: each lemma goes once a UTC day, with the next request.
+  recordDifficultWordsSeen: (data: { seen: DifficultWordSeen[] }) => void
+  broadcastDifficultWordLemma: (data: DifficultWordLemmaChange) => void
+  // The reader picked a level, in a page or the settings: every tab judges the language again.
+  broadcastDifficultWordsLevel: (data: { lang: VocabLang; v: number }) => void
+  // to a tab's top frame
+  difficultWordLemmaChanged: (data: DifficultWordLemmaChange) => void
+  difficultWordsThresholdChanged: (data: DifficultWordsThresholdChange) => void
+  getDifficultWordsState: () => DifficultWordsTabState
+  setDifficultWordsEnabled: (data: { enabled: boolean }) => DifficultWordsTabState
   // network proxy
   backgroundFetch: (data: ProxyRequest) => Promise<ProxyResponse>
+  // local log — the background owns it; every other context hands it its
+  // records (utils/logging/sinks/forward.ts)
+  storeLogRecords: (data: { context: ForwardingLogContext; records: LogRecord[] }) => void
+  getDiagnosticsReport: () => Promise<DiagnosticsReport>
   // cache management
   clearAllTranslationRelatedCache: () => Promise<void>
   clearAiSegmentationCache: () => Promise<void>
@@ -195,6 +272,21 @@ interface ProtocolMap {
   // "signed out" entry cached while the permission was missing would outlive
   // the grant. Awaiting it before refetching keeps the two ordered.
   invalidateAuthCache: () => Promise<void>
+  // PDF handoff from the browser's own PDF viewer to the website's reader
+  // (background/pdf-reader-handoff.ts). Bytes travel as base64 chunks: Chrome
+  // messages are JSON only. The PDF's tab uploads it...
+  beginPdfReaderHandoff: (data: { fileName: string; size: number }) => { handoffId: string }
+  appendPdfReaderHandoff: (data: { handoffId: string; base64: string }) => void
+  finishPdfReaderHandoff: (data: { handoffId: string }) => void
+  // ...or, for a local file, has the background read it.
+  handOffLocalPdf: () => Promise<
+    { ok: true; handoffId: string } | { ok: false; reason: PdfReadFailure }
+  >
+  // The reader's page, in that same tab, collects it once.
+  claimPdfReaderHandoff: (data: {
+    handoffId: string
+  }) => { ok: true; fileName: string; size: number } | { ok: false }
+  readPdfReaderHandoff: (data: { handoffId: string; offset: number }) => { base64: string }
   // edge tts
   edgeTtsSynthesize: (data: EdgeTTSSynthesizeRequest) => Promise<EdgeTTSSynthesizeWireResponse>
   edgeTtsListVoices: () => Promise<EdgeTTSVoice[]>

@@ -1,13 +1,15 @@
 import { z } from "zod"
 import { browser, storage } from "#imports"
 import { env } from "@/env"
+import { createLogger } from "@/utils/logging/logger"
 import { GOOGLE_DRIVE_TOKEN_STORAGE_KEY } from "../constants/config"
-import { logger } from "../logger"
 import {
   DEFAULT_SAFARI_GOOGLE_REDIRECT_URL,
   isOAuthRedirect,
   launchSafariWebAuthFlow,
 } from "./safari-auth"
+
+const log = createLogger("google-drive/auth")
 
 const GOOGLE_CLIENT_ID = env.WXT_GOOGLE_CLIENT_ID ?? "YOUR_CLIENT_ID"
 const GOOGLE_SCOPES = [
@@ -51,6 +53,14 @@ export type GoogleAuthToken = z.infer<typeof googleAuthTokenSchema>
 export type GoogleUserInfo = z.infer<typeof googleUserInfoSchema>
 
 /**
+ * Whether this browser can sign in to Google, which Drive sync can't do without.
+ * Safari has no `identity` API at all.
+ */
+export function isGoogleDriveSyncSupported(): boolean {
+  return typeof browser.identity?.launchWebAuthFlow === "function"
+}
+
+/**
  * Get token from storage with validation
  */
 async function getTokenFromStorage(): Promise<GoogleAuthToken | null> {
@@ -64,13 +74,13 @@ async function getTokenFromStorage(): Promise<GoogleAuthToken | null> {
 
     const parsed = googleAuthTokenSchema.safeParse(tokenData)
     if (!parsed.success) {
-      logger.warn("Invalid token data in storage", parsed.error)
+      log.warn("Invalid token data in storage", { error: parsed.error })
       return null
     }
 
     return parsed.data
   } catch (error) {
-    logger.error("Failed to get token from storage", error)
+    log.error("Failed to get token from storage", { error })
     return null
   }
 }
@@ -93,6 +103,9 @@ export async function authenticateGoogleDriveAndSaveTokenToStorage(): Promise<st
     const authUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth")
     authUrl.searchParams.set("client_id", GOOGLE_CLIENT_ID)
     authUrl.searchParams.set("response_type", "token")
+    // Read only here: the settings page's opening screen imports this module,
+    // and reading it at load time in a browser without `identity` breaks that
+    // whole page. Safari has no `identity`, so it uses its own redirect URL.
     authUrl.searchParams.set("redirect_uri", redirectURL)
     authUrl.searchParams.set("scope", GOOGLE_SCOPES.join(" "))
     authUrl.searchParams.set("prompt", "select_account")
@@ -139,7 +152,7 @@ export async function authenticateGoogleDriveAndSaveTokenToStorage(): Promise<st
 
     return accessToken
   } catch (error) {
-    logger.error("Google OAuth authentication failed", error)
+    log.error("Google OAuth authentication failed", { error })
     throw error
   }
 }
@@ -159,7 +172,7 @@ export async function getValidAccessToken(): Promise<string> {
     // Trust local expiry check - validate only on API 401 errors
     return tokenData.access_token
   } catch (error) {
-    logger.error("Failed to get valid access token", error)
+    log.error("Failed to get valid access token", { error })
     throw error
   }
 }
@@ -168,7 +181,7 @@ export async function clearAccessToken(): Promise<void> {
   try {
     await storage.removeItem(`local:${GOOGLE_DRIVE_TOKEN_STORAGE_KEY}`)
   } catch (error) {
-    logger.error("Failed to clear access token", error)
+    log.error("Failed to clear access token", { error })
     throw error
   }
 }
@@ -186,7 +199,7 @@ export async function getIsAuthenticated(): Promise<boolean> {
 
     return Date.now() < tokenData.expires_at - TOKEN_EXPIRY_BUFFER_MS
   } catch (error) {
-    logger.error("Failed to check authentication status", error)
+    log.error("Failed to check authentication status", { error })
     return false
   }
 }
@@ -207,7 +220,7 @@ export async function getGoogleUserInfo(accessToken: string): Promise<GoogleUser
   const parsed = googleUserInfoSchema.safeParse(data)
 
   if (!parsed.success) {
-    logger.error("Invalid user info response", parsed.error)
+    log.error("Invalid user info response", { error: parsed.error })
     throw new Error("Invalid user info response")
   }
 
