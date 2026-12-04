@@ -50,7 +50,11 @@ env:
 jobs:
   release:
     name: Build and release Safari app
-    runs-on: macos-15
+    # macos-26 rather than macos-15: hosted macos-15 jobs have been queueing
+    # without a runner and being cancelled after 15 minutes since early November
+    # (actions/runner#4833). Both images are arm64; the packaging script handles
+    # either Xcode's pbxproj or 27.2's project.xcproj.
+    runs-on: macos-26
     timeout-minutes: 60
     steps:
       - name: Checkout
