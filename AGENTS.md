@@ -96,9 +96,11 @@ A personal-team Apple Development certificate is enough, but the machine also ne
   `hasAccountHostPermission()` matters on Safari; replies' cookie changes (sign-out, a later
   expiry) are applied by that module rather than by the browser.
 - Xcode 27's `safari-web-extension-converter` rewrites the containing app identifier while keeping
-  the extension identifier, and no longer emits `.entitlements` files. `scripts/fix-safari-project.py`
-  and `scripts/package-safari.sh` compensate; do not "simplify" either back to fixed counts or to
-  the Xcode defaults.
+  the extension identifier, and no longer emits `.entitlements` files. Xcode 27.2 writes the
+  project as `project.xcproj` (JSON5) instead of `project.pbxproj`, so
+  `scripts/fix-safari-project.py` edits whichever format it finds and
+  `scripts/package-safari.sh` supplies the entitlements; do not "simplify" either back to fixed
+  counts, one project format, or the Xcode defaults.
 - The converter warns about `type`, `persistent`, `world` and `match_origin_as_fallback`. They are
   intentional for the background page and main-world content scripts.
 

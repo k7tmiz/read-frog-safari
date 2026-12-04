@@ -74,7 +74,7 @@ Optional build variables: repository variable `WXT_GOOGLE_CLIENT_ID` (or secret 
 
 Workflows copied into a fork start disabled: open **Actions** once and approve running them. The upstream `Release Extension` workflow can be disabled from the Actions tab; it only publishes Chrome, Edge and Firefox zips and conflicts with the Safari release numbering.
 
-The packaging script pins the bundle identifiers the Xcode 27 converter rewrites, re-adds the entitlements that converter no longer emits, keeps app and extension versions aligned with the manifest, and defaults the macOS deployment target to 14.0. Override `SAFARI_MACOS_TARGET` if needed. Runtime verification has been performed on Safari 27/macOS 27; earlier versions and iOS are not certified by this work.
+The packaging script pins the bundle identifiers the Xcode 27 converter rewrites, re-adds the entitlements that converter no longer emits, keeps app and extension versions aligned with the manifest, and defaults the macOS deployment target to 14.0. Override `SAFARI_MACOS_TARGET` if needed. Xcode 27.2's converter writes the project as `project.xcproj`, a JSON5 file, where earlier versions wrote `project.pbxproj`; `scripts/fix-safari-project.py` edits whichever it finds, and the build settings it touches (bundle identifiers, version, outgoing network access for the sandboxed extension) have to be applied in both formats. Runtime verification has been performed on Safari 27/macOS 27; earlier versions and iOS are not certified by this work.
 
 ## Safari behavior
 
